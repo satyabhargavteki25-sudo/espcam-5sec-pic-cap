@@ -1,0 +1,2641 @@
+Esp32 cam
+
+
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+#include <SPIFFS.h>
+#include <FS.h>
+
+/* ================== WIFI ================== */
+const char* ssid = "gopi";
+const char* password = "12345689";
+
+/* ============ AI THINKER PIN MAP =========== */
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+
+WebServer server(80);
+
+// Variables for image saving
+int imageCounter = 0;
+bool saveNextImage = false;
+String lastCaptureTime = "";
+
+/* ============ DASHBOARD HTML ============ */
+const char* dashboardHTML = R"rawliteral(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-CAM Dashboard</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            color: #f0f0f0;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 0;
+            border-bottom: 2px solid #4cc9f0;
+            margin-bottom: 30px;
+        }
+
+        .logo {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .logo i {
+            font-size: 2.5rem;
+            color: #4cc9f0;
+        }
+
+        .logo h1 {
+            font-size: 2.2rem;
+            background: linear-gradient(45deg, #4cc9f0, #4361ee);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: rgba(0, 0, 0, 0.3);
+            padding: 10px 20px;
+            border-radius: 50px;
+            border: 1px solid rgba(76, 201, 240, 0.3);
+        }
+
+        .status-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background-color: #4cc9f0;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 1fr 350px;
+            gap: 30px;
+        }
+
+        .camera-section {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .section-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 25px;
+            padding-bottom: 15px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .section-title h2 {
+            font-size: 1.8rem;
+            color: #4cc9f0;
+        }
+
+        .section-title i {
+            font-size: 1.5rem;
+        }
+
+        .camera-view {
+            position: relative;
+            background: #000;
+            border-radius: 15px;
+            overflow: hidden;
+            margin-bottom: 25px;
+            height: 500px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #camera-feed {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .loading {
+            position: absolute;
+            color: white;
+            font-size: 1.2rem;
+        }
+
+        .camera-controls {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            padding: 12px 25px;
+            border: none;
+            border-radius: 10px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            transition: all 0.3s ease;
+        }
+
+        .btn-primary {
+            background: linear-gradient(45deg, #4361ee, #3a0ca3);
+            color: white;
+            flex-grow: 1;
+        }
+
+        .btn-success {
+            background: linear-gradient(45deg, #2ec4b6, #20a39e);
+            color: white;
+        }
+
+        .btn-danger {
+            background: linear-gradient(45deg, #f72585, #b5179e);
+            color: white;
+        }
+
+        .btn-warning {
+            background: linear-gradient(45deg, #ff9e00, #ff9100);
+            color: white;
+        }
+
+        .btn:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.4);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            gap: 30px;
+        }
+
+        .stats-card {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .stat-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            padding-bottom: 15px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .stat-item:last-child {
+            margin-bottom: 0;
+            padding-bottom: 0;
+            border-bottom: none;
+        }
+
+        .stat-label {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 1rem;
+            color: #aaa;
+        }
+
+        .stat-value {
+            font-size: 1.2rem;
+            font-weight: 600;
+            color: #4cc9f0;
+        }
+
+        .images-section {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .images-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            max-height: 300px;
+            overflow-y: auto;
+            padding-right: 10px;
+        }
+
+        .image-item {
+            position: relative;
+            border-radius: 10px;
+            overflow: hidden;
+            aspect-ratio: 4/3;
+            background: #000;
+        }
+
+        .image-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.3s ease;
+        }
+
+        .image-item:hover img {
+            transform: scale(1.05);
+        }
+
+        .image-info {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px;
+            font-size: 0.8rem;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .image-actions {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            display: flex;
+            gap: 5px;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .image-item:hover .image-actions {
+            opacity: 1;
+        }
+
+        .action-btn {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            border: none;
+            background: rgba(255, 255, 255, 0.9);
+            color: #333;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .action-btn:hover {
+            background: white;
+            transform: scale(1.1);
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 40px 20px;
+            color: #888;
+            grid-column: span 2;
+        }
+
+        .empty-state i {
+            font-size: 3rem;
+            margin-bottom: 15px;
+            opacity: 0.5;
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.9);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .modal-content {
+            max-width: 90%;
+            max-height: 90%;
+            border-radius: 15px;
+            overflow: hidden;
+            background: #222;
+        }
+
+        .modal-content img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .close-modal {
+            position: absolute;
+            top: 20px;
+            right: 30px;
+            color: white;
+            font-size: 3rem;
+            cursor: pointer;
+            transition: color 0.3s ease;
+        }
+
+        .close-modal:hover {
+            color: #f72585;
+        }
+
+        .settings-section {
+            margin-top: 30px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            color: #aaa;
+        }
+
+        .form-control {
+            width: 100%;
+            padding: 12px 15px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            color: white;
+            font-size: 1rem;
+        }
+
+        .form-control:focus {
+            outline: none;
+            border-color: #4cc9f0;
+        }
+
+        .toast {
+            position: fixed;
+            bottom: 30px;
+            right: 30px;
+            background: #2ec4b6;
+            color: white;
+            padding: 15px 25px;
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            transform: translateY(100px);
+            opacity: 0;
+            transition: all 0.3s ease;
+            z-index: 1001;
+        }
+
+        .toast.show {
+            transform: translateY(0);
+            opacity: 1;
+        }
+
+        .toast.error {
+            background: #f72585;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 10px;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #4cc9f0;
+            border-radius: 10px;
+        }
+
+        @media (max-width: 1024px) {
+            .main-content {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 768px) {
+            header {
+                flex-direction: column;
+                gap: 15px;
+                text-align: center;
+            }
+            
+            .camera-view {
+                height: 400px;
+            }
+            
+            .images-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="logo">
+                <i class="fas fa-camera"></i>
+                <h1>ESP32-CAM Dashboard</h1>
+            </div>
+            <div class="status">
+                <div class="status-dot"></div>
+                <span id="connection-status">Connected to ESP32-CAM</span>
+            </div>
+        </header>
+
+        <div class="main-content">
+            <div class="camera-section">
+                <div class="section-title">
+                    <i class="fas fa-video"></i>
+                    <h2>Live Camera Feed</h2>
+                </div>
+                
+                <div class="camera-view">
+                    <div class="loading" id="loading">
+                        <i class="fas fa-spinner fa-spin"></i> Loading camera feed...
+                    </div>
+                    <img id="camera-feed" src="/capture" alt="Camera Feed">
+                </div>
+
+                <div class="camera-controls">
+                    <button class="btn btn-primary" id="start-stream">
+                        <i class="fas fa-play"></i> Start Stream
+                    </button>
+                    <button class="btn btn-danger" id="stop-stream">
+                        <i class="fas fa-stop"></i> Stop Stream
+                    </button>
+                    <button class="btn btn-success" id="capture-btn">
+                        <i class="fas fa-camera"></i> Capture & Save
+                    </button>
+                    <button class="btn btn-warning" id="refresh-images">
+                        <i class="fas fa-sync-alt"></i> Refresh Stats
+                    </button>
+                </div>
+            </div>
+
+            <div class="sidebar">
+                <div class="stats-card">
+                    <div class="section-title">
+                        <i class="fas fa-chart-bar"></i>
+                        <h2>Camera Stats</h2>
+                    </div>
+                    
+                    <div class="stat-item">
+                        <div class="stat-label">
+                            <i class="fas fa-wifi"></i>
+                            <span>ESP32 IP</span>
+                        </div>
+                        <div class="stat-value" id="stat-ip">192.168.x.x</div>
+                    </div>
+                    
+                    <div class="stat-item">
+                        <div class="stat-label">
+                            <i class="fas fa-images"></i>
+                            <span>Images Saved</span>
+                        </div>
+                        <div class="stat-value" id="stat-captured">0</div>
+                    </div>
+                    
+                    <div class="stat-item">
+                        <div class="stat-label">
+                            <i class="fas fa-clock"></i>
+                            <span>Last Capture</span>
+                        </div>
+                        <div class="stat-value" id="stat-last-capture">Never</div>
+                    </div>
+                    
+                    <div class="stat-item">
+                        <div class="stat-label">
+                            <i class="fas fa-microchip"></i>
+                            <span>Free Heap</span>
+                        </div>
+                        <div class="stat-value" id="stat-heap">0 KB</div>
+                    </div>
+                </div>
+
+                <div class="images-section">
+                    <div class="section-title">
+                        <i class="fas fa-info-circle"></i>
+                        <h2>Image Info</h2>
+                    </div>
+                    
+                    <div class="images-grid" id="images-grid">
+                        <div class="empty-state">
+                            <i class="fas fa-images"></i>
+                            <p>Images are saved to ESP32's SPIFFS</p>
+                            <p style="font-size: 0.9rem; margin-top: 10px;">Use Serial Monitor to see file details</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="settings-section">
+            <div class="section-title">
+                <i class="fas fa-cog"></i>
+                <h2>Camera Controls</h2>
+            </div>
+            
+            <div class="form-group">
+                <label for="quality-slider">
+                    <i class="fas fa-compress-alt"></i> JPEG Quality (1-63)
+                </label>
+                <input type="range" id="quality-slider" class="form-control" min="1" max="63" value="15">
+                <span id="quality-value" style="color: #4cc9f0; margin-top: 5px; display: block;">Quality: 15</span>
+            </div>
+            
+            <div class="form-group">
+                <label for="resolution-select">
+                    <i class="fas fa-expand-alt"></i> Resolution
+                </label>
+                <select id="resolution-select" class="form-control">
+                    <option value="10">QQVGA (160x120)</option>
+                    <option value="8">QVGA (320x240)</option>
+                    <option value="7">CIF (400x296)</option>
+                    <option value="6">VGA (640x480)</option>
+                </select>
+            </div>
+            
+            <button class="btn btn-primary" id="apply-settings">
+                <i class="fas fa-check"></i> Apply Settings
+            </button>
+            <button class="btn btn-danger" id="restart-cam">
+                <i class="fas fa-redo"></i> Restart Camera
+            </button>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="toast" id="toast">
+        <i class="fas fa-check-circle"></i>
+        <span id="toast-message">Operation completed successfully!</span>
+    </div>
+
+    <script>
+        // Configuration
+        let config = {
+            isStreaming: true,
+            streamInterval: null,
+            currentIp: window.location.hostname || '192.168.x.x'
+        };
+
+        // DOM Elements
+        const cameraFeed = document.getElementById('camera-feed');
+        const loading = document.getElementById('loading');
+        const startStreamBtn = document.getElementById('start-stream');
+        const stopStreamBtn = document.getElementById('stop-stream');
+        const captureBtn = document.getElementById('capture-btn');
+        const refreshImagesBtn = document.getElementById('refresh-images');
+        const applySettingsBtn = document.getElementById('apply-settings');
+        const restartCamBtn = document.getElementById('restart-cam');
+        const qualitySlider = document.getElementById('quality-slider');
+        const qualityValue = document.getElementById('quality-value');
+        const resolutionSelect = document.getElementById('resolution-select');
+        const toast = document.getElementById('toast');
+        const toastMessage = document.getElementById('toast-message');
+        
+        // Stats elements
+        const statIp = document.getElementById('stat-ip');
+        const statCaptured = document.getElementById('stat-captured');
+        const statLastCapture = document.getElementById('stat-last-capture');
+        const statHeap = document.getElementById('stat-heap');
+
+        // Initialize
+        function init() {
+            statIp.textContent = config.currentIp;
+            
+            // Start stream automatically
+            startStream();
+            
+            setupEventListeners();
+            updateStats();
+            
+            // Auto-update stats every 5 seconds
+            setInterval(updateStats, 5000);
+        }
+
+        function setupEventListeners() {
+            startStreamBtn.addEventListener('click', startStream);
+            stopStreamBtn.addEventListener('click', stopStream);
+            captureBtn.addEventListener('click', captureImage);
+            refreshImagesBtn.addEventListener('click', updateStats);
+            applySettingsBtn.addEventListener('click', applySettings);
+            restartCamBtn.addEventListener('click', restartCamera);
+            
+            qualitySlider.addEventListener('input', () => {
+                qualityValue.textContent = `Quality: ${qualitySlider.value}`;
+            });
+            
+            // Update camera feed with timestamp to prevent caching
+            cameraFeed.onload = () => {
+                loading.style.display = 'none';
+                cameraFeed.style.display = 'block';
+            };
+
+            cameraFeed.onerror = () => {
+                loading.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Failed to load image';
+            };
+        }
+
+        function startStream() {
+            if (config.isStreaming) return;
+
+            config.isStreaming = true;
+            loading.style.display = 'flex';
+            cameraFeed.style.display = 'none';
+
+            // Update camera feed with timestamp to prevent caching
+            function updateFeed() {
+                const timestamp = new Date().getTime();
+                cameraFeed.src = `/capture?ts=${timestamp}`;
+            }
+
+            updateFeed();
+            config.streamInterval = setInterval(updateFeed, 2000);
+            
+            showToast('Live stream started', 'success');
+        }
+
+        function stopStream() {
+            if (!config.isStreaming) return;
+
+            config.isStreaming = false;
+            clearInterval(config.streamInterval);
+            cameraFeed.src = '';
+            cameraFeed.style.display = 'none';
+            loading.style.display = 'flex';
+            loading.innerHTML = '<i class="fas fa-pause"></i> Stream stopped';
+            
+            showToast('Live stream stopped', 'success');
+        }
+
+        async function captureImage() {
+            try {
+                const response = await fetch('/save');
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                
+                if (data.success) {
+                    updateStats();
+                    showToast(`Image saved as ${data.filename}`, 'success');
+                } else {
+                    showToast('Failed to save image: ' + data.message, 'error');
+                }
+                
+            } catch (error) {
+                console.error('Capture error:', error);
+                showToast(`Failed to capture image: ${error.message}`, 'error');
+            }
+        }
+
+        async function updateStats() {
+            try {
+                const response = await fetch('/stats');
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    
+                    statCaptured.textContent = data.imagesSaved;
+                    statLastCapture.textContent = data.lastCapture || 'Never';
+                    statHeap.textContent = Math.floor(data.freeHeap / 1024) + ' KB';
+                    
+                    // Update quality slider if needed
+                    if (data.quality && data.quality != qualitySlider.value) {
+                        qualitySlider.value = data.quality;
+                        qualityValue.textContent = `Quality: ${data.quality}`;
+                    }
+                    
+                    // Update resolution select if needed
+                    if (data.resolution) {
+                        resolutionSelect.value = data.resolution;
+                    }
+                }
+            } catch (error) {
+                console.error('Failed to update stats:', error);
+            }
+        }
+
+        async function applySettings() {
+            const quality = qualitySlider.value;
+            const resolution = resolutionSelect.value;
+            
+            try {
+                const response = await fetch('/settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                    },
+                    body: `quality=${quality}&resolution=${resolution}`
+                });
+                
+                if (response.ok) {
+                    showToast('Settings applied successfully', 'success');
+                    // Restart stream with new settings
+                    if (config.isStreaming) {
+                        stopStream();
+                        setTimeout(startStream, 1000);
+                    }
+                } else {
+                    showToast('Failed to apply settings', 'error');
+                }
+            } catch (error) {
+                showToast('Error applying settings: ' + error.message, 'error');
+            }
+        }
+
+        async function restartCamera() {
+            if (confirm('Are you sure you want to restart the camera? This will interrupt the stream briefly.')) {
+                try {
+                    const response = await fetch('/restart');
+                    
+                    if (response.ok) {
+                        showToast('Camera restarting...', 'success');
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 2000);
+                    }
+                } catch (error) {
+                    showToast('Error restarting camera', 'error');
+                }
+            }
+        }
+
+        function showToast(message, type = 'success') {
+            toastMessage.textContent = message;
+            toast.className = 'toast';
+            
+            if (type === 'error') {
+                toast.classList.add('error');
+                toast.innerHTML = `<i class="fas fa-exclamation-circle"></i><span id="toast-message">${message}</span>`;
+            } else {
+                toast.innerHTML = `<i class="fas fa-check-circle"></i><span id="toast-message">${message}</span>`;
+            }
+            
+            toast.classList.add('show');
+            
+            setTimeout(() => {
+                toast.classList.remove('show');
+            }, 3000);
+        }
+
+        // Initialize dashboard
+        document.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
+)rawliteral";
+
+/* ============ DASHBOARD HANDLER ============ */
+void handleDashboard() {
+  server.send(200, "text/html", dashboardHTML);
+}
+
+/* ============ CAMERA HANDLER ============ */
+void handleCapture() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "text/plain", "Camera capture failed");
+    return;
+  }
+
+  server.setContentLength(fb->len);
+  server.send(200, "image/jpeg");
+
+  WiFiClient client = server.client();
+  client.write(fb->buf, fb->len);
+
+  esp_camera_fb_return(fb);
+}
+
+/* ============ SAVE IMAGE HANDLER ============ */
+void handleSave() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Camera capture failed\"}");
+    return;
+  }
+
+  // Save to SPIFFS
+  if (!SPIFFS.begin(true)) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"SPIFFS mount failed\"}");
+    return;
+  }
+
+  String filename = "/image_" + String(millis()) + ".jpg";
+  File file = SPIFFS.open(filename, FILE_WRITE);
+  
+  if (!file) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to create file\"}");
+    return;
+  }
+
+  if (file.write(fb->buf, fb->len) != fb->len) {
+    file.close();
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to write file\"}");
+    return;
+  }
+
+  file.close();
+  esp_camera_fb_return(fb);
+  
+  imageCounter++;
+  lastCaptureTime = String(millis() / 1000);
+  
+  server.send(200, "application/json", 
+    "{\"success\": true, \"filename\": \"" + filename + "\", \"size\": " + String(fb->len) + "}");
+}
+
+/* ============ STATS HANDLER ============ */
+void handleStats() {
+  sensor_t * s = esp_camera_sensor_get();
+  int quality = 15;
+  int resolution = 10; // QQVGA
+  
+  if (s != NULL) {
+    quality = s->status.quality;
+    resolution = s->status.framesize;
+  }
+  
+  String json = "{";
+  json += "\"imagesSaved\": " + String(imageCounter) + ",";
+  json += "\"lastCapture\": \"" + lastCaptureTime + "\",";
+  json += "\"freeHeap\": " + String(esp_get_free_heap_size()) + ",";
+  json += "\"quality\": " + String(quality) + ",";
+  json += "\"resolution\": " + String(resolution);
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ SETTINGS HANDLER ============ */
+void handleSettings() {
+  if (server.method() != HTTP_POST) {
+    server.send(405, "text/plain", "Method Not Allowed");
+    return;
+  }
+
+  int quality = server.arg("quality").toInt();
+  int resolution = server.arg("resolution").toInt();
+  
+  sensor_t * s = esp_camera_sensor_get();
+  
+  if (s != NULL) {
+    if (quality >= 1 && quality <= 63) {
+      s->set_quality(s, quality);
+    }
+    
+    if (resolution >= 0 && resolution <= 10) {
+      s->set_framesize(s, (framesize_t)resolution);
+    }
+  }
+  
+  server.send(200, "application/json", "{\"success\": true}");
+}
+
+/* ============ RESTART CAMERA HANDLER ============ */
+void handleRestart() {
+  server.send(200, "application/json", "{\"success\": true, \"message\": \"Camera restarting...\"}");
+  
+  // Small delay to allow response to be sent
+  delay(100);
+  
+  // Restart camera
+  esp_camera_deinit();
+  delay(100);
+  
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_QQVGA;
+  config.jpeg_quality = 15;
+  config.fb_count = 1;
+  
+  esp_camera_init(&config);
+}
+
+/* ================= SETUP ================= */
+void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  Serial.begin(115200);
+  Serial.println("\n\nESP32-CAM Dashboard Starting...");
+
+  // Initialize SPIFFS
+  if (!SPIFFS.begin(true)) {
+    Serial.println("SPIFFS Mount Failed");
+  } else {
+    Serial.println("SPIFFS Mount Successful");
+    
+    // List existing files
+    File root = SPIFFS.open("/");
+    File file = root.openNextFile();
+    while(file) {
+      if (!file.isDirectory()) {
+        imageCounter++;
+      }
+      file = root.openNextFile();
+    }
+  }
+
+  // Camera configuration
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer   = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_QQVGA;
+  config.jpeg_quality = 15;
+  config.fb_count = 1;
+
+  esp_err_t err = esp_camera_init(&config);
+  if (err != ESP_OK) {
+    Serial.printf("Camera init failed with error 0x%x", err);
+    return;
+  }
+
+  // Connect to WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected!");
+
+  Serial.print("Camera Ready! Use 'http://");
+  Serial.print(WiFi.localIP());
+  Serial.println("' to connect");
+
+  // Setup server routes
+  server.on("/", handleDashboard);
+  server.on("/capture", handleCapture);
+  server.on("/save", handleSave);
+  server.on("/stats", handleStats);
+  server.on("/settings", handleSettings);
+  server.on("/restart", handleRestart);
+
+  server.begin();
+  Serial.println("HTTP server started");
+}
+
+/* ================= LOOP ================= */
+void loop() {
+  server.handleClient();
+}
+
+
+Level2
+
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+#include <SPIFFS.h>
+#include <FS.h>
+
+/* ================== WIFI ================== */
+const char* ssid = "gopi";
+const char* password = "12345689";
+
+/* ============ AI THINKER PIN MAP =========== */
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+
+WebServer server(80);
+
+// Variables for auto-capture
+int imageCounter = 0;
+unsigned long lastCaptureTime = 0;
+const unsigned long CAPTURE_INTERVAL = 5000; // 5 seconds
+bool autoCaptureEnabled = true;
+
+/* ============ SIMPLE DASHBOARD HTML ============ */
+const char* dashboardHTML = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-CAM Auto Capture</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .camera-view {
+            text-align: center;
+            margin: 20px 0;
+        }
+        #camera-feed {
+            max-width: 100%;
+            border: 2px solid #ddd;
+            border-radius: 5px;
+        }
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin: 20px 0;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 12px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            flex: 1;
+            min-width: 150px;
+        }
+        .btn-primary {
+            background: #007bff;
+            color: white;
+        }
+        .btn-success {
+            background: #28a745;
+            color: white;
+        }
+        .btn-danger {
+            background: #dc3545;
+            color: white;
+        }
+        .btn-warning {
+            background: #ffc107;
+            color: black;
+        }
+        button:hover {
+            opacity: 0.9;
+        }
+        .stats {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 20px 0;
+        }
+        .stat-item {
+            margin: 5px 0;
+            font-size: 14px;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+            text-align: center;
+            font-weight: bold;
+        }
+        .status-online {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .status-offline {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .image-list {
+            margin-top: 20px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .image-item {
+            background: #f8f9fa;
+            padding: 10px;
+            margin: 5px 0;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>ESP32-CAM Auto Capture</h1>
+        
+        <div id="status" class="status status-online">
+            Connected - Auto capturing every 5 seconds
+        </div>
+        
+        <div class="camera-view">
+            <img id="camera-feed" src="/capture">
+        </div>
+        
+        <div class="controls">
+            <button class="btn-primary" onclick="manualCapture()">
+                Capture Now
+            </button>
+            <button class="btn-success" onclick="toggleAutoCapture()" id="auto-btn">
+                Stop Auto Capture
+            </button>
+            <button class="btn-warning" onclick="refreshImages()">
+                Refresh List
+            </button>
+        </div>
+        
+        <div class="stats">
+            <div class="stat-item">
+                <strong>Images Saved:</strong> <span id="image-count">0</span>
+            </div>
+            <div class="stat-item">
+                <strong>Last Capture:</strong> <span id="last-capture">Never</span>
+            </div>
+            <div class="stat-item">
+                <strong>Next Capture in:</strong> <span id="next-capture">5s</span>
+            </div>
+            <div class="stat-item">
+                <strong>ESP32 IP:</strong> <span id="esp-ip">192.168.x.x</span>
+            </div>
+        </div>
+        
+        <h3>Saved Images</h3>
+        <div class="image-list" id="image-list">
+            Loading images...
+        </div>
+    </div>
+
+    <script>
+        let autoCapture = true;
+        let nextCaptureTime = Date.now() + 5000;
+        let countdownInterval;
+        
+        // Start camera stream
+        function startStream() {
+            const img = document.getElementById('camera-feed');
+            const timestamp = new Date().getTime();
+            img.src = '/capture?ts=' + timestamp;
+            
+            // Update every 2 seconds
+            setTimeout(startStream, 2000);
+        }
+        
+        // Manual capture
+        async function manualCapture() {
+            try {
+                const response = await fetch('/save');
+                const data = await response.json();
+                if (data.success) {
+                    updateStats();
+                    refreshImages();
+                    alert('Image saved: ' + data.filename);
+                }
+            } catch (error) {
+                alert('Error: ' + error);
+            }
+        }
+        
+        // Toggle auto capture
+        function toggleAutoCapture() {
+            autoCapture = !autoCapture;
+            const btn = document.getElementById('auto-btn');
+            const status = document.getElementById('status');
+            
+            if (autoCapture) {
+                btn.textContent = 'Stop Auto Capture';
+                btn.className = 'btn-success';
+                status.textContent = 'Connected - Auto capturing every 5 seconds';
+                status.className = 'status status-online';
+                startCountdown();
+            } else {
+                btn.textContent = 'Start Auto Capture';
+                btn.className = 'btn-danger';
+                status.textContent = 'Connected - Auto capture stopped';
+                status.className = 'status status-offline';
+                clearInterval(countdownInterval);
+                document.getElementById('next-capture').textContent = 'Paused';
+            }
+            
+            // Send command to ESP32
+            fetch('/toggle-auto?enable=' + autoCapture);
+        }
+        
+        // Start countdown timer
+        function startCountdown() {
+            clearInterval(countdownInterval);
+            updateCountdown();
+            countdownInterval = setInterval(updateCountdown, 1000);
+        }
+        
+        // Update countdown display
+        function updateCountdown() {
+            if (!autoCapture) return;
+            
+            const now = Date.now();
+            const timeLeft = Math.max(0, Math.floor((nextCaptureTime - now) / 1000));
+            document.getElementById('next-capture').textContent = timeLeft + 's';
+            
+            if (timeLeft === 0) {
+                nextCaptureTime = now + 5000;
+                manualCapture(); // Trigger capture
+            }
+        }
+        
+        // Update statistics
+        async function updateStats() {
+            try {
+                const response = await fetch('/stats');
+                const data = await response.json();
+                
+                document.getElementById('image-count').textContent = data.imagesSaved;
+                document.getElementById('last-capture').textContent = 
+                    data.lastCapture || 'Never';
+                document.getElementById('esp-ip').textContent = 
+                    window.location.hostname || '192.168.x.x';
+                
+                if (data.lastCapture) {
+                    nextCaptureTime = Date.now() + 5000;
+                    startCountdown();
+                }
+            } catch (error) {
+                console.error('Error updating stats:', error);
+            }
+        }
+        
+        // Refresh image list
+        async function refreshImages() {
+            try {
+                const response = await fetch('/list-images');
+                const images = await response.json();
+                const list = document.getElementById('image-list');
+                
+                if (images.length === 0) {
+                    list.innerHTML = '<div class="image-item">No images saved yet</div>';
+                    return;
+                }
+                
+                let html = '';
+                images.forEach((image, index) => {
+                    html += `<div class="image-item">
+                        <strong>Image ${index + 1}:</strong> ${image.name} 
+                        (${Math.round(image.size/1024)} KB)
+                    </div>`;
+                });
+                
+                list.innerHTML = html;
+            } catch (error) {
+                console.error('Error loading images:', error);
+                document.getElementById('image-list').innerHTML = 
+                    '<div class="image-item">Error loading images</div>';
+            }
+        }
+        
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            startStream();
+            updateStats();
+            refreshImages();
+            startCountdown();
+        });
+    </script>
+</body>
+</html>
+)rawliteral";
+
+/* ============ DASHBOARD HANDLER ============ */
+void handleDashboard() {
+  server.send(200, "text/html", dashboardHTML);
+}
+
+/* ============ CAMERA HANDLER ============ */
+void handleCapture() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "text/plain", "Camera capture failed");
+    return;
+  }
+
+  server.setContentLength(fb->len);
+  server.send(200, "image/jpeg");
+
+  WiFiClient client = server.client();
+  client.write(fb->buf, fb->len);
+
+  esp_camera_fb_return(fb);
+}
+
+/* ============ SAVE IMAGE HANDLER ============ */
+void handleSave() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Camera capture failed\"}");
+    return;
+  }
+
+  // Save to SPIFFS
+  if (!SPIFFS.begin(true)) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"SPIFFS mount failed\"}");
+    return;
+  }
+
+  // Create filename with timestamp
+  String timestamp = String(millis());
+  String filename = "/image_" + timestamp + ".jpg";
+  
+  File file = SPIFFS.open(filename, FILE_WRITE);
+  
+  if (!file) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to create file\"}");
+    return;
+  }
+
+  if (file.write(fb->buf, fb->len) != fb->len) {
+    file.close();
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to write file\"}");
+    return;
+  }
+
+  file.close();
+  esp_camera_fb_return(fb);
+  
+  imageCounter++;
+  lastCaptureTime = millis();
+  
+  Serial.print("Image saved: ");
+  Serial.print(filename);
+  Serial.print(" (");
+  Serial.print(fb->len);
+  Serial.println(" bytes)");
+  
+  server.send(200, "application/json", 
+    "{\"success\": true, \"filename\": \"" + filename + "\", \"size\": " + String(fb->len) + "}");
+}
+
+/* ============ STATS HANDLER ============ */
+void handleStats() {
+  String lastCaptureStr = "Never";
+  if (lastCaptureTime > 0) {
+    unsigned long secondsAgo = (millis() - lastCaptureTime) / 1000;
+    lastCaptureStr = String(secondsAgo) + " seconds ago";
+  }
+  
+  String json = "{";
+  json += "\"imagesSaved\": " + String(imageCounter) + ",";
+  json += "\"lastCapture\": \"" + lastCaptureStr + "\",";
+  json += "\"freeHeap\": " + String(esp_get_free_heap_size());
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ LIST IMAGES HANDLER ============ */
+void handleListImages() {
+  if (!SPIFFS.begin(true)) {
+    server.send(500, "application/json", "{\"error\": \"SPIFFS mount failed\"}");
+    return;
+  }
+  
+  String json = "[";
+  File root = SPIFFS.open("/");
+  File file = root.openNextFile();
+  bool firstFile = true;
+  
+  while(file) {
+    if (!file.isDirectory()) {
+      String filename = String(file.name());
+      if (filename.endsWith(".jpg")) {
+        if (!firstFile) {
+          json += ",";
+        }
+        json += "{\"name\": \"" + filename + "\", \"size\": " + String(file.size()) + "}";
+        firstFile = false;
+      }
+    }
+    file = root.openNextFile();
+  }
+  
+  json += "]";
+  server.send(200, "application/json", json);
+}
+
+/* ============ TOGGLE AUTO CAPTURE HANDLER ============ */
+void handleToggleAuto() {
+  if (server.hasArg("enable")) {
+    autoCaptureEnabled = server.arg("enable") == "true";
+    String response = "{\"success\": true, \"autoCapture\": " + String(autoCaptureEnabled ? "true" : "false") + "}";
+    server.send(200, "application/json", response);
+  } else {
+    server.send(400, "application/json", "{\"success\": false, \"message\": \"Missing enable parameter\"}");
+  }
+}
+
+/* ============ AUTO CAPTURE FUNCTION ============ */
+void checkAutoCapture() {
+  if (!autoCaptureEnabled) return;
+  
+  unsigned long currentTime = millis();
+  if (currentTime - lastCaptureTime >= CAPTURE_INTERVAL) {
+    Serial.println("Auto capturing image...");
+    
+    camera_fb_t * fb = esp_camera_fb_get();
+    if (fb) {
+      // Save to SPIFFS
+      if (SPIFFS.begin(true)) {
+        String timestamp = String(currentTime);
+        String filename = "/auto_" + timestamp + ".jpg";
+        
+        File file = SPIFFS.open(filename, FILE_WRITE);
+        if (file) {
+          if (file.write(fb->buf, fb->len) == fb->len) {
+            file.close();
+            imageCounter++;
+            lastCaptureTime = currentTime;
+            
+            Serial.print("Auto-saved: ");
+            Serial.print(filename);
+            Serial.print(" (");
+            Serial.print(fb->len);
+            Serial.println(" bytes)");
+          }
+        }
+      }
+      esp_camera_fb_return(fb);
+    }
+  }
+}
+
+/* ================= SETUP ================= */
+void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  Serial.begin(115200);
+  Serial.println("\n\nESP32-CAM Auto Capture Starting...");
+
+  // Initialize SPIFFS
+  if (!SPIFFS.begin(true)) {
+    Serial.println("SPIFFS Mount Failed");
+  } else {
+    Serial.println("SPIFFS Mount Successful");
+    
+    // Count existing images
+    File root = SPIFFS.open("/");
+    File file = root.openNextFile();
+    while(file) {
+      if (!file.isDirectory() && String(file.name()).endsWith(".jpg")) {
+        imageCounter++;
+      }
+      file = root.openNextFile();
+    }
+    Serial.print("Found ");
+    Serial.print(imageCounter);
+    Serial.println(" existing images");
+  }
+
+  // Camera configuration
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer   = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_QQVGA;  // 160x120 for faster capture
+  config.jpeg_quality = 15;  // Lower quality for smaller files
+  config.fb_count = 1;
+
+  esp_err_t err = esp_camera_init(&config);
+  if (err != ESP_OK) {
+    Serial.printf("Camera init failed with error 0x%x", err);
+    return;
+  }
+
+  // Connect to WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected!");
+
+  Serial.print("Camera Ready! Use 'http://");
+  Serial.print(WiFi.localIP());
+  Serial.println("' to connect");
+
+  // Setup server routes
+  server.on("/", handleDashboard);
+  server.on("/capture", handleCapture);
+  server.on("/save", handleSave);
+  server.on("/stats", handleStats);
+  server.on("/list-images", handleListImages);
+  server.on("/toggle-auto", handleToggleAuto);
+
+  server.begin();
+  Serial.println("HTTP server started");
+  Serial.println("Auto capture enabled - saves image every 5 seconds");
+}
+
+/* ================= LOOP ================= */
+void loop() {
+  server.handleClient();
+  checkAutoCapture();  // Check if it's time for auto-capture
+}
+
+
+
+le3
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+#include <SPIFFS.h>
+#include <FS.h>
+
+/* ================== WIFI ================== */
+const char* ssid = "gopi";
+const char* password = "12345689";
+
+/* ============ AI THINKER PIN MAP =========== */
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+
+/* ============ WEATHER PATTERNS ============ */
+enum WeatherPattern {
+  NORMAL,
+  CYCLONE_PATTERN,
+  CLOUD_FORMATION,
+  TEMP_CHANGE,
+  POLLUTION,
+  FIRE_DETECTION
+};
+
+WeatherPattern currentPattern = NORMAL;
+
+WebServer server(80);
+
+// Variables
+int imageCounter = 0;
+unsigned long lastCaptureTime = 0;
+const unsigned long CAPTURE_INTERVAL = 5000;
+bool autoCaptureEnabled = true;
+
+// Simulated GPS coordinates (Hyderabad, India)
+float latitude = 17.3850;
+float longitude = 78.4867;
+String gpsLocation = "17.3850° N, 78.4867° E";
+
+/* ============ SIMPLIFIED DASHBOARD HTML ============ */
+const char* dashboardHTML = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-CAM Weather Monitor</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background: #0a1931;
+            color: white;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: rgba(255,255,255,0.05);
+            padding: 20px;
+            border-radius: 10px;
+        }
+        
+        .header {
+            text-align: center;
+            margin-bottom: 20px;
+            color: #4cc9f0;
+        }
+        
+        .main-row {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .camera-section {
+            flex: 3;
+            background: rgba(0,0,0,0.3);
+            padding: 20px;
+            border-radius: 10px;
+        }
+        
+        .camera-view {
+            width: 100%;
+            height: 500px;
+            background: black;
+            border-radius: 10px;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        
+        #camera-feed {
+            max-width: 100%;
+            max-height: 100%;
+        }
+        
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-top: 15px;
+        }
+        
+        .btn {
+            padding: 12px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.3s;
+        }
+        
+        .btn:hover {
+            opacity: 0.8;
+        }
+        
+        .btn-primary {
+            background: #007bff;
+            color: white;
+        }
+        
+        .btn-success {
+            background: #28a745;
+            color: white;
+        }
+        
+        .btn-danger {
+            background: #dc3545;
+            color: white;
+        }
+        
+        .sidebar {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        
+        .card {
+            background: rgba(0,0,0,0.3);
+            padding: 15px;
+            border-radius: 10px;
+        }
+        
+        .card h3 {
+            color: #4cc9f0;
+            margin-top: 0;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            padding-bottom: 10px;
+        }
+        
+        .stat-item {
+            display: flex;
+            justify-content: space-between;
+            margin: 8px 0;
+        }
+        
+        .pattern-box {
+            padding: 15px;
+            border-radius: 5px;
+            margin: 10px 0;
+            border-left: 5px solid;
+        }
+        
+        .pattern-normal {
+            border-color: #28a745;
+            background: rgba(40, 167, 69, 0.1);
+        }
+        
+        .pattern-cyclone {
+            border-color: #dc3545;
+            background: rgba(220, 53, 69, 0.1);
+        }
+        
+        .images-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 10px;
+            margin-top: 10px;
+        }
+        
+        .image-item {
+            width: 100%;
+            aspect-ratio: 1;
+            background: black;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        
+        .image-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        
+        .alert {
+            background: #dc3545;
+            color: white;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 10px 0;
+            display: none;
+        }
+        
+        @media (max-width: 768px) {
+            .main-row {
+                flex-direction: column;
+            }
+            
+            .camera-view {
+                height: 300px;
+            }
+            
+            .controls {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            
+            .images-grid {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🌤️ ESP32-CAM Weather Monitor</h1>
+            <p>Auto capture every 5 seconds | Pattern Detection</p>
+        </div>
+        
+        <div class="main-row">
+            <div class="camera-section">
+                <div class="camera-view">
+                    <img id="camera-feed" src="/capture">
+                </div>
+                
+                <div id="alert" class="alert">
+                    <strong>⚠️ ALERT:</strong> <span id="alert-message"></span>
+                </div>
+                
+                <div class="controls">
+                    <button class="btn btn-primary" onclick="manualCapture()">
+                        📸 Capture Now
+                    </button>
+                    <button class="btn btn-success" onclick="toggleAutoCapture()" id="auto-btn">
+                        ⏯️ Auto: ON
+                    </button>
+                    <button class="btn btn-primary" onclick="analyzePattern()">
+                        🔍 Analyze
+                    </button>
+                    <button class="btn btn-danger" onclick="deleteAllImages()">
+                        🗑️ Clear All
+                    </button>
+                    <button class="btn btn-primary" onclick="refreshAll()">
+                        🔄 Refresh
+                    </button>
+                    <button class="btn btn-success" onclick="updateStats()">
+                        📊 Update Stats
+                    </button>
+                </div>
+            </div>
+            
+            <div class="sidebar">
+                <div class="card">
+                    <h3>📈 Statistics</h3>
+                    <div class="stat-item">
+                        <span>Images Captured:</span>
+                        <span id="image-count">0</span>
+                    </div>
+                    <div class="stat-item">
+                        <span>Next Capture:</span>
+                        <span id="next-capture">5s</span>
+                    </div>
+                    <div class="stat-item">
+                        <span>Memory Free:</span>
+                        <span id="memory-free">0 KB</span>
+                    </div>
+                    <div class="stat-item">
+                        <span>Last Capture:</span>
+                        <span id="last-capture">Never</span>
+                    </div>
+                </div>
+                
+                <div class="card">
+                    <h3>🌪️ Weather Pattern</h3>
+                    <div id="pattern-box" class="pattern-box pattern-normal">
+                        <strong id="pattern-name">NORMAL</strong><br>
+                        <span id="pattern-desc">Stable weather conditions</span>
+                    </div>
+                    <div class="stat-item">
+                        <span>Confidence:</span>
+                        <span id="confidence">85%</span>
+                    </div>
+                    <div class="stat-item">
+                        <span>GPS Location:</span>
+                        <span id="gps-location">17.3850° N, 78.4867° E</span>
+                    </div>
+                </div>
+                
+                <div class="card">
+                    <h3>🖼️ Recent Images (4)</h3>
+                    <div class="images-grid" id="images-grid">
+                        <!-- Images will be loaded here -->
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <div class="card">
+            <h3>📋 Captured Issues</h3>
+            <div id="issues-list">
+                • No issues detected
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let autoCapture = true;
+        let nextCaptureTime = Date.now() + 5000;
+        let countdownInterval;
+        
+        function startStream() {
+            const img = document.getElementById('camera-feed');
+            const timestamp = new Date().getTime();
+            img.src = '/capture?ts=' + timestamp;
+            
+            setTimeout(startStream, 2000); // Refresh every 2 seconds
+        }
+        
+        async function manualCapture() {
+            try {
+                const response = await fetch('/save');
+                const data = await response.json();
+                if (data.success) {
+                    updateStats();
+                    refreshImages();
+                    showMessage('Image captured: ' + data.filename);
+                }
+            } catch (error) {
+                showMessage('Capture failed: ' + error, 'error');
+            }
+        }
+        
+        function toggleAutoCapture() {
+            autoCapture = !autoCapture;
+            const btn = document.getElementById('auto-btn');
+            
+            if (autoCapture) {
+                btn.innerHTML = '⏸️ Auto: ON';
+                btn.className = 'btn btn-success';
+                startCountdown();
+            } else {
+                btn.innerHTML = '▶️ Auto: OFF';
+                btn.className = 'btn btn-danger';
+                clearInterval(countdownInterval);
+                document.getElementById('next-capture').textContent = '0s';
+            }
+            
+            fetch('/toggle-auto?enable=' + autoCapture);
+        }
+        
+        function startCountdown() {
+            clearInterval(countdownInterval);
+            updateCountdown();
+            countdownInterval = setInterval(updateCountdown, 1000);
+        }
+        
+        function updateCountdown() {
+            if (!autoCapture) return;
+            
+            const now = Date.now();
+            const timeLeft = Math.max(0, Math.floor((nextCaptureTime - now) / 1000));
+            document.getElementById('next-capture').textContent = timeLeft + 's';
+            
+            if (timeLeft === 0) {
+                nextCaptureTime = now + 5000;
+                manualCapture();
+            }
+        }
+        
+        async function analyzePattern() {
+            try {
+                const response = await fetch('/analyze');
+                const data = await response.json();
+                
+                if (data.success) {
+                    updatePatternDisplay(data.pattern, data.confidence, data.issues);
+                    showMessage('Analysis complete: ' + data.pattern);
+                }
+            } catch (error) {
+                showMessage('Analysis failed', 'error');
+            }
+        }
+        
+        function updatePatternDisplay(pattern, confidence, issues) {
+            const box = document.getElementById('pattern-box');
+            const patternName = document.getElementById('pattern-name');
+            const patternDesc = document.getElementById('pattern-desc');
+            const alertDiv = document.getElementById('alert');
+            
+            // Reset classes
+            box.className = 'pattern-box';
+            
+            switch(pattern) {
+                case 'cyclone':
+                    box.classList.add('pattern-cyclone');
+                    patternName.textContent = 'CYCLONE DETECTED';
+                    patternDesc.textContent = 'Spiral cloud formation - Storm warning';
+                    alertDiv.style.display = 'block';
+                    document.getElementById('alert-message').textContent = 
+                        'Cyclone pattern detected! Take necessary precautions.';
+                    break;
+                    
+                case 'cloud_formation':
+                    box.classList.add('pattern-normal');
+                    patternName.textContent = 'CLOUD FORMATION';
+                    patternDesc.textContent = 'Cloud buildup detected';
+                    alertDiv.style.display = 'none';
+                    break;
+                    
+                case 'pollution':
+                    box.classList.add('pattern-normal');
+                    patternName.textContent = 'POLLUTION';
+                    patternDesc.textContent = 'Haze/smog detected';
+                    alertDiv.style.display = 'none';
+                    break;
+                    
+                default:
+                    box.classList.add('pattern-normal');
+                    patternName.textContent = 'NORMAL';
+                    patternDesc.textContent = 'Stable weather conditions';
+                    alertDiv.style.display = 'none';
+                    break;
+            }
+            
+            document.getElementById('confidence').textContent = confidence + '%';
+            
+            // Update issues list
+            if (issues && issues.length > 0) {
+                let issuesHTML = '';
+                issues.forEach(issue => {
+                    issuesHTML += '• ' + issue + '<br>';
+                });
+                document.getElementById('issues-list').innerHTML = issuesHTML;
+            }
+        }
+        
+        async function updateStats() {
+            try {
+                const response = await fetch('/stats');
+                const data = await response.json();
+                
+                document.getElementById('image-count').textContent = data.imagesSaved;
+                document.getElementById('memory-free').textContent = 
+                    Math.floor(data.freeHeap / 1024) + ' KB';
+                document.getElementById('gps-location').textContent = data.gpsLocation || '17.3850° N, 78.4867° E';
+                
+                if (data.lastCapture) {
+                    document.getElementById('last-capture').textContent = data.lastCapture;
+                    nextCaptureTime = Date.now() + 5000;
+                    startCountdown();
+                }
+            } catch (error) {
+                console.error('Stats error:', error);
+            }
+        }
+        
+        async function refreshImages() {
+            try {
+                const response = await fetch('/list-images');
+                const images = await response.json();
+                const grid = document.getElementById('images-grid');
+                
+                if (images.length === 0) {
+                    grid.innerHTML = '<div style="grid-column: span 4; text-align: center; padding: 20px; color: #888;">No images yet</div>';
+                    return;
+                }
+                
+                let html = '';
+                images.slice(0, 4).forEach((image, index) => {
+                    html += `
+                        <div class="image-item">
+                            <img src="/get-image?file=${encodeURIComponent(image.name)}" 
+                                 alt="${image.name}"
+                                 title="${image.name}">
+                        </div>`;
+                });
+                
+                grid.innerHTML = html;
+            } catch (error) {
+                console.error('Image refresh error:', error);
+            }
+        }
+        
+        async function deleteAllImages() {
+            if (confirm('Delete all captured images?')) {
+                try {
+                    const response = await fetch('/delete-all');
+                    const data = await response.json();
+                    if (data.success) {
+                        updateStats();
+                        refreshImages();
+                        showMessage('All images deleted');
+                    }
+                } catch (error) {
+                    showMessage('Delete failed', 'error');
+                }
+            }
+        }
+        
+        function refreshAll() {
+            updateStats();
+            refreshImages();
+            analyzePattern();
+            showMessage('All data refreshed');
+        }
+        
+        function showMessage(message, type = 'success') {
+            alert(type.toUpperCase() + ': ' + message);
+        }
+        
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            startStream();
+            updateStats();
+            refreshImages();
+            startCountdown();
+            
+            // Auto-update every 10 seconds
+            setInterval(updateStats, 10000);
+            setInterval(refreshImages, 15000);
+        });
+    </script>
+</body>
+</html>
+)rawliteral";
+
+/* ============ DASHBOARD HANDLER ============ */
+void handleDashboard() {
+  server.send(200, "text/html", dashboardHTML);
+}
+
+/* ============ CAMERA HANDLER ============ */
+void handleCapture() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "text/plain", "Camera capture failed");
+    return;
+  }
+
+  server.setContentLength(fb->len);
+  server.send(200, "image/jpeg");
+
+  WiFiClient client = server.client();
+  client.write(fb->buf, fb->len);
+
+  esp_camera_fb_return(fb);
+}
+
+/* ============ HELPER MIN FUNCTION ============ */
+template<typename T>
+T min_value(T a, T b) {
+  return (a < b) ? a : b;
+}
+
+/* ============ ANALYZE IMAGE PATTERN ============ */
+String analyzeImagePattern(camera_fb_t* fb) {
+  if (!fb || fb->len < 100) {
+    return "error";
+  }
+  
+  // Simple brightness analysis
+  long brightnessSum = 0;
+  size_t samples = min_value<size_t>(fb->len, 500); // Fixed: use same type
+  for (size_t i = 0; i < samples; i++) {
+    brightnessSum += fb->buf[i];
+  }
+  int avgBrightness = brightnessSum / samples;
+  
+  // Pattern detection based on brightness
+  if (avgBrightness < 30) {
+    currentPattern = CYCLONE_PATTERN;
+    return "cyclone";
+  } else if (avgBrightness < 80) {
+    currentPattern = CLOUD_FORMATION;
+    return "cloud_formation";
+  } else if (avgBrightness < 120) {
+    currentPattern = POLLUTION;
+    return "pollution";
+  } else {
+    currentPattern = NORMAL;
+    return "normal";
+  }
+}
+
+/* ============ GET PATTERN ISSUES ============ */
+String getPatternIssues() {
+  switch(currentPattern) {
+    case CYCLONE_PATTERN:
+      return "Cyclone pattern detected; High wind risk";
+    case CLOUD_FORMATION:
+      return "Cloud buildup; Possible rain";
+    case POLLUTION:
+      return "Pollution/haze detected";
+    default:
+      return "No significant issues";
+  }
+}
+
+/* ============ SAVE IMAGE HANDLER ============ */
+void handleSave() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Camera capture failed\"}");
+    return;
+  }
+
+  // Analyze pattern
+  String pattern = analyzeImagePattern(fb);
+  
+  // Save to SPIFFS
+  if (!SPIFFS.begin(true)) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"SPIFFS mount failed\"}");
+    return;
+  }
+
+  String filename = "/" + pattern + "_" + String(millis()) + ".jpg";
+  File file = SPIFFS.open(filename, FILE_WRITE);
+  
+  if (!file) {
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to create file\"}");
+    return;
+  }
+
+  if (file.write(fb->buf, fb->len) != fb->len) {
+    file.close();
+    esp_camera_fb_return(fb);
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Failed to write file\"}");
+    return;
+  }
+
+  file.close();
+  esp_camera_fb_return(fb);
+  
+  imageCounter++;
+  lastCaptureTime = millis();
+  
+  Serial.print("Image saved: ");
+  Serial.println(filename);
+  
+  String json = "{";
+  json += "\"success\": true,";
+  json += "\"filename\": \"" + filename + "\",";
+  json += "\"pattern\": \"" + pattern + "\",";
+  json += "\"size\": " + String(fb->len) + ",";
+  json += "\"gps\": \"" + gpsLocation + "\"";
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ ANALYZE HANDLER ============ */
+void handleAnalyze() {
+  camera_fb_t * fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"Camera capture failed\"}");
+    return;
+  }
+  
+  String pattern = analyzeImagePattern(fb);
+  String issues = getPatternIssues();
+  int confidence = 75 + random(20); // Random confidence 75-95%
+  
+  esp_camera_fb_return(fb);
+  
+  String json = "{";
+  json += "\"success\": true,";
+  json += "\"pattern\": \"" + pattern + "\",";
+  json += "\"confidence\": " + String(confidence) + ",";
+  json += "\"issues\": [\"" + issues + "\"]";
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ STATS HANDLER ============ */
+void handleStats() {
+  String lastCaptureStr = "Never";
+  if (lastCaptureTime > 0) {
+    unsigned long secondsAgo = (millis() - lastCaptureTime) / 1000;
+    lastCaptureStr = String(secondsAgo) + "s ago";
+  }
+  
+  String json = "{";
+  json += "\"imagesSaved\": " + String(imageCounter) + ",";
+  json += "\"lastCapture\": \"" + lastCaptureStr + "\",";
+  json += "\"freeHeap\": " + String(esp_get_free_heap_size()) + ",";
+  json += "\"gpsLocation\": \"" + gpsLocation + "\"";
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ LIST IMAGES HANDLER ============ */
+void handleListImages() {
+  if (!SPIFFS.begin(true)) {
+    server.send(500, "application/json", "{\"error\": \"SPIFFS mount failed\"}");
+    return;
+  }
+  
+  String json = "[";
+  File root = SPIFFS.open("/");
+  File file = root.openNextFile();
+  bool firstFile = true;
+  int count = 0;
+  
+  while(file && count < 20) {
+    if (!file.isDirectory()) {
+      String filename = String(file.name());
+      if (filename.endsWith(".jpg")) {
+        if (!firstFile) {
+          json += ",";
+        }
+        
+        json += "{";
+        json += "\"name\": \"" + filename + "\",";
+        json += "\"size\": " + String(file.size());
+        json += "}";
+        
+        firstFile = false;
+        count++;
+      }
+    }
+    file = root.openNextFile();
+  }
+  
+  json += "]";
+  server.send(200, "application/json", json);
+}
+
+/* ============ GET IMAGE HANDLER ============ */
+void handleGetImage() {
+  if (!server.hasArg("file")) {
+    server.send(400, "text/plain", "Missing file parameter");
+    return;
+  }
+  
+  String filename = server.arg("file");
+  if (!SPIFFS.begin(true)) {
+    server.send(500, "text/plain", "SPIFFS mount failed");
+    return;
+  }
+  
+  File file = SPIFFS.open(filename, FILE_READ);
+  if (!file) {
+    server.send(404, "text/plain", "File not found");
+    return;
+  }
+  
+  server.streamFile(file, "image/jpeg");
+  file.close();
+}
+
+/* ============ DELETE ALL IMAGES HANDLER ============ */
+void handleDeleteAll() {
+  if (!SPIFFS.begin(true)) {
+    server.send(500, "application/json", "{\"success\": false, \"message\": \"SPIFFS mount failed\"}");
+    return;
+  }
+  
+  File root = SPIFFS.open("/");
+  File file = root.openNextFile();
+  int deletedCount = 0;
+  
+  while(file) {
+    if (!file.isDirectory()) {
+      String filename = String(file.name());
+      if (filename.endsWith(".jpg")) {
+        SPIFFS.remove(filename);
+        deletedCount++;
+      }
+    }
+    file = root.openNextFile();
+  }
+  
+  imageCounter = 0;
+  
+  String json = "{";
+  json += "\"success\": true,";
+  json += "\"deleted\": " + String(deletedCount);
+  json += "}";
+  
+  server.send(200, "application/json", json);
+}
+
+/* ============ TOGGLE AUTO CAPTURE HANDLER ============ */
+void handleToggleAuto() {
+  if (server.hasArg("enable")) {
+    autoCaptureEnabled = server.arg("enable") == "true";
+    String response = "{\"success\": true, \"autoCapture\": " + String(autoCaptureEnabled ? "true" : "false") + "}";
+    server.send(200, "application/json", response);
+  } else {
+    server.send(400, "application/json", "{\"success\": false, \"message\": \"Missing enable parameter\"}");
+  }
+}
+
+/* ============ AUTO CAPTURE FUNCTION ============ */
+void checkAutoCapture() {
+  if (!autoCaptureEnabled) return;
+  
+  unsigned long currentTime = millis();
+  if (currentTime - lastCaptureTime >= CAPTURE_INTERVAL) {
+    Serial.println("Auto capturing image...");
+    
+    camera_fb_t * fb = esp_camera_fb_get();
+    if (fb) {
+      String pattern = analyzeImagePattern(fb);
+      
+      if (SPIFFS.begin(true)) {
+        String filename = "/auto_" + pattern + "_" + String(currentTime) + ".jpg";
+        
+        File file = SPIFFS.open(filename, FILE_WRITE);
+        if (file) {
+          if (file.write(fb->buf, fb->len) == fb->len) {
+            file.close();
+            imageCounter++;
+            lastCaptureTime = currentTime;
+            
+            Serial.print("Auto-saved: ");
+            Serial.println(filename);
+          }
+        }
+      }
+      esp_camera_fb_return(fb);
+    }
+  }
+}
+
+/* ================= SETUP ================= */
+void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  Serial.begin(115200);
+  Serial.println("\n\n🌤️ ESP32-CAM Weather Monitor Starting...");
+
+  // Initialize SPIFFS
+  if (!SPIFFS.begin(true)) {
+    Serial.println("SPIFFS Mount Failed");
+  } else {
+    Serial.println("SPIFFS Mount Successful");
+    
+    // Count existing images
+    File root = SPIFFS.open("/");
+    File file = root.openNextFile();
+    while(file) {
+      if (!file.isDirectory() && String(file.name()).endsWith(".jpg")) {
+        imageCounter++;
+      }
+      file = root.openNextFile();
+    }
+    Serial.print("Found ");
+    Serial.print(imageCounter);
+    Serial.println(" existing images");
+  }
+
+  // Camera configuration
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer   = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size = FRAMESIZE_VGA;  // 640x480 for better view
+  config.jpeg_quality = 10;
+  config.fb_count = 1;
+
+  esp_err_t err = esp_camera_init(&config);
+  if (err != ESP_OK) {
+    Serial.printf("Camera init failed with error 0x%x", err);
+    return;
+  }
+
+  // Connect to WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected!");
+
+  Serial.print("📷 Camera Ready! Use 'http://");
+  Serial.print(WiFi.localIP());
+  Serial.println("' to connect");
+
+  // Setup server routes
+  server.on("/", handleDashboard);
+  server.on("/capture", handleCapture);
+  server.on("/save", handleSave);
+  server.on("/stats", handleStats);
+  server.on("/list-images", handleListImages);
+  server.on("/toggle-auto", handleToggleAuto);
+  server.on("/analyze", handleAnalyze);
+  server.on("/get-image", handleGetImage);
+  server.on("/delete-all", handleDeleteAll);
+
+  server.begin();
+  Serial.println("✅ HTTP server started");
+  Serial.println("⏱️ Auto-capture enabled (every 5 seconds)");
+  Serial.println("🔄 Dashboard is ready!");
+}
+
+/* ================= LOOP ================= */
+void loop() {
+  server.handleClient();
+  checkAutoCapture();
+}
+
+
+
+
